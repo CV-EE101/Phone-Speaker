@@ -31,6 +31,12 @@ final class AudioRingBuffer: @unchecked Sendable {
     private var filled = 0
     private var shortReads = 0
 
+    /// While priming, reads return nothing so the cushion can build up. Without
+    /// this the consumer drains every packet the moment it lands and the buffer
+    /// sits at zero, underrunning on the slightest timing wobble.
+    private var priming = true
+    private var primeThreshold = 0
+
     init(capacity: Int) {
         self.capacity = max(capacity, 1024)
         storage = UnsafeMutablePointer<Float>.allocate(capacity: self.capacity)
@@ -50,6 +56,14 @@ final class AudioRingBuffer: @unchecked Sendable {
     var underrunCount: Int {
         lock.lock(); defer { lock.unlock() }
         return shortReads
+    }
+
+    /// Hold playback until this many samples are queued.
+    func prime(threshold: Int) {
+        lock.lock()
+        primeThreshold = threshold
+        priming = true
+        lock.unlock()
     }
 
     func write(_ source: UnsafePointer<Float>, count n: Int) {
@@ -85,6 +99,15 @@ final class AudioRingBuffer: @unchecked Sendable {
     /// Fills `destination` with up to `n` samples and reports how many it got.
     func read(into destination: UnsafeMutablePointer<Float>, count n: Int) -> Int {
         lock.lock()
+
+        if priming {
+            guard filled >= primeThreshold else {
+                lock.unlock()
+                return 0            // caller fills with silence meanwhile
+            }
+            priming = false
+        }
+
         let available = min(n, filled)
         var done = 0
         while done < available {
@@ -94,7 +117,10 @@ final class AudioRingBuffer: @unchecked Sendable {
             done += chunk
         }
         filled -= available
-        if available < n { shortReads += 1 }
+        if available < n {
+            shortReads += 1
+            priming = true          // ran dry; rebuild the cushion first
+        }
         lock.unlock()
         return available
     }
@@ -113,6 +139,7 @@ final class AudioRingBuffer: @unchecked Sendable {
         writeIndex = 0
         filled = 0
         shortReads = 0
+        priming = true
         lock.unlock()
     }
 

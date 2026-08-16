@@ -19,6 +19,7 @@ struct ContentView: View {
                     Section("Playing") {
                         LabeledContent("Buffer", value: "\(client.bufferMilliseconds) ms")
                         LabeledContent("Dropped packets", value: "\(client.droppedPackets)")
+                        LabeledContent("Underruns", value: "\(client.underruns)")
 
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Buffer size")

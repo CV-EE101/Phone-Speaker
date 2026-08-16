@@ -49,6 +49,7 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
     @Published private(set) var serverName = ""
     @Published private(set) var bufferMilliseconds = 0
     @Published private(set) var droppedPackets = 0
+    @Published private(set) var underruns = 0
     @Published private(set) var streamDescription = ""
     @Published var volume: Float = 1.0 {
         didSet { engine.volume = volume }
@@ -92,6 +93,7 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
         publish {
             $0.status = .connecting
             $0.droppedPackets = 0
+            $0.underruns = 0
             $0.serverName = ""
             $0.streamDescription = ""
         }
@@ -156,7 +158,11 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
         meter.setEventHandler { [weak self] in
             guard let self else { return }
             let ms = Int(self.engine.bufferedMilliseconds.rounded())
-            self.publish { $0.bufferMilliseconds = ms }
+            let dry = self.engine.underruns
+            self.publish {
+                $0.bufferMilliseconds = ms
+                $0.underruns = dry
+            }
         }
         meter.resume()
         meterTimer = meter

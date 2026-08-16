@@ -48,6 +48,7 @@ final class AudioEngine: @unchecked Sendable {
         ring = buffer
         targetSamples = Int(rate * target) * channels
         ceilingSamples = Int(rate * ceiling) * channels
+        buffer.prime(threshold: targetSamples)
 
         let pad = UnsafeMutablePointer<Float>.allocate(capacity: scratchCapacity)
         pad.initialize(repeating: 0, count: scratchCapacity)
