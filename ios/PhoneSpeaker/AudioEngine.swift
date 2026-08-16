@@ -15,8 +15,8 @@ final class AudioEngine: @unchecked Sendable {
     private(set) var channels = 2
     private(set) var isRunning = false
 
-    /// How much audio we try to keep queued. Higher survives a worse Wi-Fi link
-    /// but adds delay; ~110 ms is a reasonable middle for music.
+    /// How much audio we try to keep queued. Higher survives a worse Wi-Fi
+    /// link but adds delay. Set from the picker in the UI.
     private var targetSamples = 0
     private var ceilingSamples = 0
 
@@ -34,16 +34,20 @@ final class AudioEngine: @unchecked Sendable {
 
     // MARK: - Lifecycle
 
-    func start(sampleRate rate: Double, channels requested: Int) throws {
+    func start(sampleRate rate: Double, channels requested: Int,
+               targetSeconds: Double) throws {
         stop()
 
         sampleRate = rate
         channels = max(1, min(requested, 2))
 
-        let buffer = AudioRingBuffer(capacity: Int(rate * 3) * channels)
+        let target = max(0.05, min(targetSeconds, 0.60))
+        let ceiling = target * 2.5 + 0.05
+
+        let buffer = AudioRingBuffer(capacity: Int(rate * (ceiling * 2 + 1)) * channels)
         ring = buffer
-        targetSamples = Int(rate * 0.11) * channels
-        ceilingSamples = Int(rate * 0.32) * channels
+        targetSamples = Int(rate * target) * channels
+        ceilingSamples = Int(rate * ceiling) * channels
 
         let pad = UnsafeMutablePointer<Float>.allocate(capacity: scratchCapacity)
         pad.initialize(repeating: 0, count: scratchCapacity)

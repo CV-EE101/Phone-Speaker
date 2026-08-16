@@ -11,7 +11,7 @@ struct DiscoveredServer: Identifiable, Hashable {
 /// iOS will ask for local network permission the first time this runs.
 enum Discovery {
 
-    static func scan(timeout: TimeInterval = 2.0,
+    static func scan(timeout: TimeInterval = 2.5,
                      completion: @escaping ([DiscoveredServer]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let results = blockingScan(timeout: timeout)
@@ -31,11 +31,7 @@ enum Discovery {
         setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO,
                    &window, socklen_t(MemoryLayout<timeval>.size))
 
-        var target = sockaddr_in()
-        target.sin_family = sa_family_t(AF_INET)
-        target.sin_port = StreamClient.port.bigEndian
-        target.sin_addr.s_addr = in_addr_t(0xFFFF_FFFF)   // 255.255.255.255
-
+        let targets = broadcastTargets()
         let probe = Array("PSPCDISC".utf8)
         var found: [String: DiscoveredServer] = [:]
         let deadline = Date().addingTimeInterval(timeout)
@@ -46,13 +42,19 @@ enum Discovery {
 
         while Date() < deadline {
             if Date() >= nextProbe {
-                withUnsafePointer(to: &target) { pointer in
-                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
-                        _ = sendto(handle, probe, probe.count, 0,
-                                   address, socklen_t(MemoryLayout<sockaddr_in>.size))
+                for destination in targets {
+                    var target = sockaddr_in()
+                    target.sin_family = sa_family_t(AF_INET)
+                    target.sin_port = StreamClient.port.bigEndian
+                    target.sin_addr.s_addr = destination
+                    withUnsafePointer(to: &target) { pointer in
+                        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                            _ = sendto(handle, probe, probe.count, 0,
+                                       address, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        }
                     }
                 }
-                nextProbe = Date().addingTimeInterval(0.5)
+                nextProbe = Date().addingTimeInterval(0.4)
             }
 
             var sender = sockaddr_in()
@@ -76,6 +78,43 @@ enum Discovery {
         }
 
         return found.values.sorted { $0.name < $1.name }
+    }
+
+    /// 255.255.255.255 is unreliable on iOS, so also aim at the directed
+    /// broadcast address of every active IPv4 interface (e.g. 192.168.4.255).
+    private static func broadcastTargets() -> [in_addr_t] {
+        var targets: [in_addr_t] = [in_addr_t(0xFFFF_FFFF)]
+
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return targets }
+        defer { freeifaddrs(head) }
+
+        var cursor = head
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+
+            let flags = entry.pointee.ifa_flags
+            guard flags & UInt32(IFF_UP) != 0,
+                  flags & UInt32(IFF_LOOPBACK) == 0,
+                  let rawAddress = entry.pointee.ifa_addr,
+                  let rawMask = entry.pointee.ifa_netmask,
+                  rawAddress.pointee.sa_family == sa_family_t(AF_INET)
+            else { continue }
+
+            let address = rawAddress.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                $0.pointee.sin_addr.s_addr
+            }
+            let mask = rawMask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                $0.pointee.sin_addr.s_addr
+            }
+
+            // Bitwise maths is byte-order agnostic as long as both sides match.
+            let broadcast = (address & mask) | ~mask
+            if !targets.contains(broadcast) {
+                targets.append(broadcast)
+            }
+        }
+        return targets
     }
 
     private static func ipString(from address: in_addr) -> String {

@@ -10,6 +10,28 @@ struct ServerInfo: Decodable {
 /// Talks to the Windows server over UDP and drives playback.
 final class StreamClient: ObservableObject, @unchecked Sendable {
 
+    enum BufferSize: String, CaseIterable, Identifiable {
+        case low, normal, safe
+
+        var id: String { return rawValue }
+
+        var label: String {
+            switch self {
+            case .low: return "Low"
+            case .normal: return "Normal"
+            case .safe: return "Safe"
+            }
+        }
+
+        var seconds: Double {
+            switch self {
+            case .low: return 0.08
+            case .normal: return 0.16
+            case .safe: return 0.28
+            }
+        }
+    }
+
     enum Status: Equatable {
         case idle
         case connecting
@@ -31,6 +53,18 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
     @Published var volume: Float = 1.0 {
         didSet { engine.volume = volume }
     }
+    @Published var bufferSize: BufferSize = .normal {
+        didSet {
+            guard bufferSize != oldValue else { return }
+            let seconds = bufferSize.seconds
+            queue.async {
+                self.targetSeconds = seconds
+                // The next audio packet restarts playback at the new size.
+                self.engine.stop()
+                self.expectedSequence = nil
+            }
+        }
+    }
 
     var isActive: Bool {
         status == .connecting || status == .playing
@@ -43,6 +77,7 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
     private var meterTimer: DispatchSourceTimer?
     private var expectedSequence: UInt32?
     private var isReady = false
+    private var targetSeconds = BufferSize.normal.seconds
 
     // MARK: - Connection
 
@@ -215,7 +250,8 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
     private func beginPlayback(rate: Double, channels: Int) {
         guard !engine.isRunning else { return }
         do {
-            try engine.start(sampleRate: rate, channels: channels)
+            try engine.start(sampleRate: rate, channels: channels,
+                             targetSeconds: targetSeconds)
             engine.volume = volume
             let label = "\(Int(rate) / 1000) kHz · \(channels == 1 ? "mono" : "stereo")"
             publish {

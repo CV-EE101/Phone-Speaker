@@ -19,6 +19,17 @@ struct ContentView: View {
                     Section("Playing") {
                         LabeledContent("Buffer", value: "\(client.bufferMilliseconds) ms")
                         LabeledContent("Dropped packets", value: "\(client.droppedPackets)")
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Buffer size")
+                            Picker("Buffer size", selection: $client.bufferSize) {
+                                ForEach(StreamClient.BufferSize.allCases) { size in
+                                    Text(size.label).tag(size)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Volume")
                             HStack(spacing: 10) {
@@ -91,9 +102,22 @@ struct ContentView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                Text(versionLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+            }
             .navigationTitle("PhoneSpeaker")
         }
         .onAppear(perform: scan)
+    }
+
+    private var versionLabel: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "Version \(version) (build \(build))"
     }
 
     private func scan() {
