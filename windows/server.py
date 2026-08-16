@@ -86,6 +86,8 @@ class LoopbackCapture:
         self.rate = int(self.device["defaultSampleRate"])
         self.channels = min(self.device_channels, 2)
         self._native_float = False
+        self.frames_captured = 0
+        self.started = time.time()
         self.stream = self._open()
 
     def _pick_device(self, index: int | None) -> dict:
@@ -125,9 +127,22 @@ class LoopbackCapture:
             self._native_float = True
             return self.pa.open(format=pyaudio.paFloat32, **common)
 
+    @property
+    def measured_rate(self) -> float:
+        elapsed = time.time() - self.started
+        return self.frames_captured / elapsed if elapsed > 0.5 else 0.0
+
+    @property
+    def backlog(self) -> int:
+        try:
+            return int(self.stream.get_read_available())
+        except Exception:
+            return -1
+
     def read(self) -> bytes:
         """One chunk of interleaved little-endian int16, at most 2 channels."""
         raw = self.stream.read(READ_FRAMES, exception_on_overflow=False)
+        self.frames_captured += READ_FRAMES
 
         if self._native_float:
             samples = np.frombuffer(raw, dtype=np.float32)
@@ -148,6 +163,43 @@ class LoopbackCapture:
             self.stream.close()
         finally:
             self.pa.terminate()
+
+
+def record(capture: "LoopbackCapture", seconds: float) -> None:
+    """Save what we capture straight to a WAV, bypassing the network entirely."""
+    import wave
+
+    target = Path(__file__).resolve().parent / "capture.wav"
+    frames_needed = int(capture.rate * seconds)
+    chunks = []
+
+    print()
+    log(f"Recording {seconds:.0f}s from: {capture.device['name']}")
+    log("Play something now...")
+
+    captured = 0
+    while captured < frames_needed:
+        chunks.append(capture.read())
+        captured += READ_FRAMES
+
+    with wave.open(str(target), "wb") as out:
+        out.setnchannels(capture.channels)
+        out.setsampwidth(2)
+        out.setframerate(capture.rate)
+        out.writeframes(b"".join(chunks))
+
+    measured = capture.measured_rate
+    drift = (measured / capture.rate - 1) * 100
+    print()
+    log(f"Wrote {target}")
+    log(f"Captured {measured:,.0f} frames/s against a nominal {capture.rate:,} "
+        f"({drift:+.2f}%)")
+    if abs(drift) > 0.5:
+        log("That gap is large enough to drain the phone's buffer on its own.")
+    print()
+    print("  Play capture.wav on the PC. If it pops, the problem is in capture,")
+    print("  not the network or the phone.")
+    print()
 
 
 def list_devices() -> None:
@@ -451,6 +503,9 @@ def main() -> None:
                         help="capture from a specific device index")
     parser.add_argument("--http-port", type=int, default=HTTP_PORT,
                         help=f"port for the browser player (default {HTTP_PORT})")
+    parser.add_argument("--record", type=float, metavar="SECONDS",
+                        help="save capture.wav instead of streaming, to test the "
+                             "capture path on its own")
     args = parser.parse_args()
 
     if args.list_devices:
@@ -458,6 +513,14 @@ def main() -> None:
         return
 
     capture = LoopbackCapture(args.device)
+
+    if args.record:
+        try:
+            record(capture, args.record)
+        finally:
+            capture.close()
+        return
+
     udp = UDPStreamer(capture.rate, capture.channels)
     web = WebServer(capture.rate, capture.channels, args.http_port)
 
@@ -473,6 +536,7 @@ def main() -> None:
     print()
 
     last_report = 0.0
+    last_health = time.time()
     last_counts = (-1, -1)
     try:
         while True:
@@ -487,6 +551,15 @@ def main() -> None:
                 if counts != last_counts:
                     last_counts = counts
                     log(f"Listening: {counts[0]} app, {counts[1]} browser")
+
+            if now - last_health > 5.0:
+                last_health = now
+                measured = capture.measured_rate
+                if measured:
+                    drift = (measured / capture.rate - 1) * 100
+                    flag = "  <-- starving the phone" if drift < -0.5 else ""
+                    log(f"Capture {measured:,.0f} f/s vs {capture.rate:,} nominal "
+                        f"({drift:+.2f}%), backlog {capture.backlog}{flag}")
     except KeyboardInterrupt:
         print()
         log("Stopped.")
