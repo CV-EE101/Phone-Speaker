@@ -42,6 +42,7 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
     private var keepaliveTimer: DispatchSourceTimer?
     private var meterTimer: DispatchSourceTimer?
     private var expectedSequence: UInt32?
+    private var isReady = false
 
     // MARK: - Connection
 
@@ -67,10 +68,12 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
             guard let self else { return }
             switch state {
             case .ready:
+                self.isReady = true
                 self.sendControl("SUBS")
                 self.receiveNext(on: connection)
                 self.startTimers()
             case .failed(let error):
+                self.isReady = false
                 self.publish { $0.status = .failed(error.localizedDescription) }
                 self.disconnect(silently: true)
             case .cancelled:
@@ -83,9 +86,10 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
     }
 
     func disconnect(silently: Bool = false) {
-        if let connection, connection.state == .ready {
+        if isReady {
             sendControl("BYE ")
         }
+        isReady = false
         keepaliveTimer?.cancel(); keepaliveTimer = nil
         meterTimer?.cancel(); meterTimer = nil
         connection?.stateUpdateHandler = nil
@@ -137,7 +141,7 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
             if let data, !data.isEmpty {
                 self.handle(data)
             }
-            if error == nil, connection.state == .ready {
+            if error == nil, self.isReady {
                 self.receiveNext(on: connection)
             }
         }

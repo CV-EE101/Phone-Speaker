@@ -33,7 +33,7 @@ enum Discovery {
         var target = sockaddr_in()
         target.sin_family = sa_family_t(AF_INET)
         target.sin_port = StreamClient.port.bigEndian
-        target.sin_addr.s_addr = INADDR_BROADCAST
+        target.sin_addr.s_addr = in_addr_t(0xFFFF_FFFF)   // 255.255.255.255
 
         let probe = Array("PSPCDISC".utf8)
         var found: [String: DiscoveredServer] = [:]
@@ -41,6 +41,7 @@ enum Discovery {
         var nextProbe = Date.distantPast
 
         var inbox = [UInt8](repeating: 0, count: 2048)
+        let inboxCapacity = inbox.count
 
         while Date() < deadline {
             if Date() >= nextProbe {
@@ -57,7 +58,7 @@ enum Discovery {
             var senderLength = socklen_t(MemoryLayout<sockaddr_in>.size)
             let received = withUnsafeMutablePointer(to: &sender) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
-                    recvfrom(handle, &inbox, inbox.count, 0, address, &senderLength)
+                    recvfrom(handle, &inbox, inboxCapacity, 0, address, &senderLength)
                 }
             }
             guard received > 8 else { continue }

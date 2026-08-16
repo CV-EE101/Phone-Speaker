@@ -26,16 +26,23 @@ jobs:
       - name: Build
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild \
             -project PhoneSpeaker.xcodeproj \
             -scheme PhoneSpeaker \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            -quiet \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | tee build.log || {
+              echo "::group::Compiler errors"
+              grep -E "error:" build.log | sort -u || echo "(no error: lines found)"
+              echo "::endgroup::"
+              exit 1
+            }
 
       - name: Package as IPA
         working-directory: ios

@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UIKit
 
 @main
 struct PhoneSpeakerApp: App {

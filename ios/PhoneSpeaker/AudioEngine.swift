@@ -85,10 +85,11 @@ final class AudioEngine: @unchecked Sendable {
             for channel in 0..<bufferList.count {
                 guard let out = bufferList[channel].mData?.assumingMemoryBound(to: Float.self)
                 else { continue }
-                let sourceChannel = min(channel, channelCount - 1)
-                cblas_scopy(Int32(frames),
-                            pad + sourceChannel, Int32(channelCount),
-                            out, 1)
+                var index = min(channel, channelCount - 1)
+                for frame in 0..<frames {
+                    out[frame] = pad[index]
+                    index += channelCount
+                }
             }
             return noErr
         }
@@ -133,9 +134,12 @@ final class AudioEngine: @unchecked Sendable {
         _ = interleaved.withUnsafeMutableBytes { data.copyBytes(to: $0) }
 
         var floats = [Float](repeating: 0, count: sampleCount)
-        vDSP_vflt16(interleaved, 1, &floats, 1, vDSP_Length(sampleCount))
-        var scale = Float(1.0 / 32_768.0)
-        vDSP_vsmul(floats, 1, &scale, &floats, 1, vDSP_Length(sampleCount))
+        floats.withUnsafeMutableBufferPointer { output in
+            guard let base = output.baseAddress else { return }
+            vDSP_vflt16(interleaved, 1, base, 1, vDSP_Length(sampleCount))
+            var scale = Float(1.0 / 32_768.0)
+            vDSP_vsmul(base, 1, &scale, base, 1, vDSP_Length(sampleCount))
+        }
 
         ring.write(floats, count: sampleCount)
         trimForDrift()
