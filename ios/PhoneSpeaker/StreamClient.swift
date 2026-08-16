@@ -186,13 +186,25 @@ final class StreamClient: ObservableObject, @unchecked Sendable {
         let payload = packet.subdata(in: Self.headerSize..<packet.count)
         let samplesPerPacket = payload.count / MemoryLayout<Int16>.size
 
-        if let expected = expectedSequence, sequence != expected {
-            let gap = Int(sequence &- expected)
-            if gap > 0 && gap < 60 {
-                engine.fillGap(samples: gap * samplesPerPacket)
-                publish { $0.droppedPackets += gap }
-            } else {
-                engine.flush()
+        if let expected = expectedSequence {
+            // Sequence numbers wrap, so compare as a signed distance. Treating
+            // this as unsigned makes a late packet look like a gap of four
+            // billion, which used to trigger a full buffer flush.
+            let delta = Int32(bitPattern: sequence &- expected)
+
+            if delta < 0 {
+                // Arrived late or duplicated. Playing it now would put audio
+                // out of order, so drop it and leave our expectation alone.
+                publish { $0.droppedPackets += 1 }
+                return
+            }
+            if delta > 0 {
+                if delta < 200 {
+                    engine.fillGap(samples: Int(delta) * samplesPerPacket)
+                    publish { $0.droppedPackets += Int(delta) }
+                } else {
+                    engine.flush()   // A jump this large means the server restarted.
+                }
             }
         }
         expectedSequence = sequence &+ 1
