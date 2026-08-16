@@ -7,7 +7,7 @@ There are two ways to listen:
 
 | | Latency | Setup |
 |---|---|---|
-| **Browser** (Safari) | ~200–300 ms | Open a URL. Nothing to install. |
+| **Browser** (Safari) | ~250–350 ms | Open a URL. Nothing to install. |
 | **Native app** (sideloaded) | ~120–200 ms | Needs a build step, see below. |
 
 Start with the browser. It works in about ninety seconds, and if the latency is
@@ -94,8 +94,9 @@ printed. Tap **Start playback**.
 
 Two iOS quirks worth knowing:
 
-- **Flip the ringer switch off silent.** Safari mutes web audio otherwise, and
-  it does so without any error — it just looks broken.
+- **Turn silent mode off.** Safari mutes web audio otherwise, without any error
+  — it just looks broken. The iPhone 15 Pro and later have no ringer switch;
+  check the bell icon in Control Center, or use the Action Button.
 - **Keep the tab in front.** Safari suspends audio when you switch apps or lock
   the phone. The page holds a screen wake lock while playing, so it won't sleep
   on its own.
@@ -208,8 +209,8 @@ Run `python server.py --list-devices` and pass an index with `--device`. This
 usually means your default output is a virtual or Bluetooth device with an
 unusual name.
 
-**Silence, but the meter is moving.** The iPhone's ringer switch, or the phone's
-volume is down. In the app, also check the in-app volume slider.
+**Silence, but the meter is moving.** Silent mode is on, or the phone's volume
+is down. In the app, also check the in-app volume slider.
 
 **Silence and no meter movement.** Nothing is playing on the PC, or the master
 volume is muted (see the VB-Cable note above), or you're capturing the wrong

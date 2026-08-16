@@ -144,6 +144,8 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
+    max-width: 380px;
+    text-align: center;
     font-size: 11px;
     letter-spacing: 0.2em;
     text-transform: uppercase;
@@ -151,12 +153,15 @@
   }
   .lamp::before {
     content: "";
+    flex: none;
     width: 7px; height: 7px;
     border-radius: 50%;
     background: var(--dim);
   }
   .lamp.on { color: var(--paper); }
   .lamp.on::before { background: var(--live); box-shadow: 0 0 8px var(--live); }
+  .lamp.bad { color: var(--hot); letter-spacing: 0.08em; text-transform: none; font-size: 12px; }
+  .lamp.bad::before { background: var(--hot); }
 
   .note {
     max-width: 380px;
@@ -197,94 +202,24 @@
 
 <p class="lamp" id="lamp">Not connected</p>
 
-<p class="note" id="note">
-  Turn the <b>ringer switch off silent</b> and raise the volume &mdash; iPhones mute
-  web audio otherwise. Keep this tab in front; Safari stops audio when you leave it.
+<p class="note">
+  Silent mode has to be <b>off</b> &mdash; iPhones mute web audio otherwise, with no
+  warning. Keep this tab in front; Safari stops audio when you leave it.
 </p>
 
 <audio id="keepalive" loop playsinline
   src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA="></audio>
 
 <script>
-const WORKLET = `
-class SpeakerProcessor extends AudioWorkletProcessor {
-  constructor(opts) {
-    super();
-    const o = opts.processorOptions;
-    this.ch = o.channels;
-    this.buf = new Float32Array(o.capacity);
-    this.r = 0; this.w = 0; this.filled = 0;
-    this.target = o.target;          // samples we aim to keep buffered
-    this.ceiling = o.ceiling;        // above this we drop to resync
-    this.drops = 0;
-    this.tick = 0;
-    this.peak = [0, 0];
-    this.port.onmessage = (e) => {
-      if (e.data.t === 'pcm') this.push(e.data.d);
-      else if (e.data.t === 'flush') { this.r = this.w = this.filled = 0; }
-    };
-  }
+'use strict';
 
-  push(d) {
-    const cap = this.buf.length;
-    if (this.filled + d.length > cap) {          // listener overrun
-      const over = this.filled + d.length - cap;
-      this.r = (this.r + over) % cap;
-      this.filled -= over;
-      this.drops++;
-    }
-    for (let i = 0; i < d.length; i++) {
-      this.buf[this.w] = d[i];
-      this.w = (this.w + 1) % cap;
-    }
-    this.filled += d.length;
-
-    if (this.filled > this.ceiling) {            // clock drift: shed the excess
-      const shed = this.filled - this.target;
-      this.r = (this.r + shed) % cap;
-      this.filled -= shed;
-      this.drops++;
-    }
-  }
-
-  process(inputs, outputs) {
-    const out = outputs[0];
-    const frames = out[0].length;
-    const cap = this.buf.length;
-    const outCh = out.length;
-    let p0 = 0, p1 = 0;
-
-    for (let f = 0; f < frames; f++) {
-      if (this.filled >= this.ch) {
-        for (let c = 0; c < outCh; c++) {
-          const v = this.buf[(this.r + Math.min(c, this.ch - 1)) % cap];
-          out[c][f] = v;
-          if (c === 0) { const a = v < 0 ? -v : v; if (a > p0) p0 = a; }
-          else         { const a = v < 0 ? -v : v; if (a > p1) p1 = a; }
-        }
-        this.r = (this.r + this.ch) % cap;
-        this.filled -= this.ch;
-      } else {
-        for (let c = 0; c < outCh; c++) out[c][f] = 0;
-        if (f === 0) this.drops++;                // underrun
-      }
-    }
-
-    this.peak[0] = Math.max(p0, this.peak[0] * 0.82);
-    this.peak[1] = Math.max(outCh > 1 ? p1 : p0, this.peak[1] * 0.82);
-
-    if (++this.tick % 4 === 0) {
-      this.port.postMessage({
-        peak: this.peak,
-        ms: (this.filled / this.ch / sampleRate) * 1000,
-        drops: this.drops
-      });
-    }
-    return true;
-  }
-}
-registerProcessor('speaker', SpeakerProcessor);
-`;
+/*
+ * Playback runs through a ScriptProcessorNode rather than an AudioWorklet.
+ * AudioWorklet is only exposed on secure origins, and this page is served over
+ * plain HTTP from a PC on your LAN, so `ctx.audioWorklet` is undefined here.
+ * ScriptProcessorNode is deprecated but works everywhere, and the work it does
+ * per callback is trivial.
+ */
 
 const SEGMENTS = 26;
 const el = (id) => document.getElementById(id);
@@ -308,20 +243,94 @@ function paint(side, amplitude) {
   });
 }
 
-let ctx = null, node = null, ws = null, wakeLock = null;
+/** Interleaved float samples waiting to be played. */
+class RingBuffer {
+  constructor(capacity, channels, target, ceiling) {
+    this.buf = new Float32Array(capacity);
+    this.ch = channels;
+    this.target = target;
+    this.ceiling = ceiling;
+    this.r = 0;
+    this.w = 0;
+    this.filled = 0;
+    this.drops = 0;
+  }
+
+  push(d) {
+    const cap = this.buf.length;
+    if (d.length > cap) return;
+
+    if (this.filled + d.length > cap) {          // overrun
+      const over = this.filled + d.length - cap;
+      this.r = (this.r + over) % cap;
+      this.filled -= over;
+      this.drops++;
+    }
+
+    let w = this.w;
+    for (let i = 0; i < d.length; i++) {
+      this.buf[w] = d[i];
+      w = (w + 1) % cap;
+    }
+    this.w = w;
+    this.filled += d.length;
+
+    if (this.filled > this.ceiling) {            // clock drift: shed the excess
+      const shed = this.filled - this.target;
+      this.r = (this.r + shed) % cap;
+      this.filled -= shed;
+      this.drops++;
+    }
+  }
+
+  pull(out, frames) {
+    const cap = this.buf.length;
+    const ch = this.ch;
+    const outCh = out.length;
+    let p0 = 0, p1 = 0;
+
+    for (let f = 0; f < frames; f++) {
+      if (this.filled >= ch) {
+        for (let c = 0; c < outCh; c++) {
+          const v = this.buf[(this.r + Math.min(c, ch - 1)) % cap];
+          out[c][f] = v;
+          const a = v < 0 ? -v : v;
+          if (c === 0) { if (a > p0) p0 = a; }
+          else if (a > p1) { p1 = a; }
+        }
+        this.r = (this.r + ch) % cap;
+        this.filled -= ch;
+      } else {
+        for (let c = 0; c < outCh; c++) out[c][f] = 0;
+        if (f === 0) this.drops++;               // underrun
+      }
+    }
+    return [p0, outCh > 1 ? p1 : p0];
+  }
+}
+
+let ctx = null, node = null, ws = null, ring = null;
+let wakeLock = null, meterTimer = null;
 let streamRate = 0, channels = 2, resamplePos = 0, tail = null;
+let peak = [0, 0];
 let running = false;
 
-function setLamp(text, on) {
+function setLamp(text, kind) {
   const lamp = el('lamp');
   lamp.textContent = text;
-  lamp.classList.toggle('on', on);
+  lamp.classList.toggle('on', kind === 'on');
+  lamp.classList.toggle('bad', kind === 'bad');
 }
 
 // Linear resample, used only when the PC and the phone disagree on sample rate.
 function resample(input, ratio, ch) {
-  if (tail) { const j = new Float32Array(tail.length + input.length);
-              j.set(tail); j.set(input, tail.length); input = j; tail = null; }
+  if (tail) {
+    const joined = new Float32Array(tail.length + input.length);
+    joined.set(tail);
+    joined.set(input, tail.length);
+    input = joined;
+    tail = null;
+  }
   const inFrames = input.length / ch;
   const outFrames = Math.floor((inFrames - 1 - resamplePos) / ratio);
   if (outFrames <= 0) { tail = input; return new Float32Array(0); }
@@ -342,73 +351,102 @@ function resample(input, ratio, ch) {
   return out;
 }
 
-async function start() {
-  el('power').disabled = true;
-  setLamp('Connecting', false);
+function beginPlayback(config) {
+  streamRate = config.rate;
+  channels = Math.max(1, Math.min(config.channels, 2));
+  el('rate').textContent = (streamRate / 1000).toFixed(1) + 'k';
 
-  try { el('keepalive').play().catch(() => {}); } catch (e) {}
+  ring = new RingBuffer(
+    Math.ceil(ctx.sampleRate * 2) * channels,
+    channels,
+    Math.ceil(ctx.sampleRate * 0.10) * channels,
+    Math.ceil(ctx.sampleRate * 0.30) * channels
+  );
 
-  ctx = new AudioContext({ latencyHint: 'interactive' });
-  await ctx.resume();
-
-  const blob = new Blob([WORKLET], { type: 'text/javascript' });
-  await ctx.audioWorklet.addModule(URL.createObjectURL(blob));
-
-  ws = new WebSocket(`ws://${location.host}/audio`);
-  ws.binaryType = 'arraybuffer';
-
-  ws.onmessage = (event) => {
-    if (typeof event.data === 'string') {
-      const cfg = JSON.parse(event.data);
-      streamRate = cfg.rate;
-      channels = cfg.channels;
-      el('rate').textContent = (streamRate / 1000).toFixed(1) + 'k';
-
-      node = new AudioWorkletNode(ctx, 'speaker', {
-        outputChannelCount: [Math.max(channels, 1)],
-        processorOptions: {
-          channels,
-          capacity: Math.ceil(ctx.sampleRate * 2) * channels,
-          target: Math.ceil(ctx.sampleRate * 0.12) * channels,
-          ceiling: Math.ceil(ctx.sampleRate * 0.35) * channels
-        }
-      });
-      node.port.onmessage = (m) => {
-        paint('L', m.data.peak[0]);
-        paint('R', m.data.peak[1]);
-        el('buf').textContent = Math.round(m.data.ms) + 'ms';
-        el('drops').textContent = m.data.drops;
-      };
-      node.connect(ctx.destination);
-
-      running = true;
-      el('power').disabled = false;
-      el('power').textContent = 'Stop playback';
-      el('power').classList.add('playing');
-      setLamp('Live', true);
-      requestWakeLock();
-      return;
+  // Safari wants at least one declared input channel here, even unconnected.
+  node = ctx.createScriptProcessor(2048, 1, channels);
+  node.onaudioprocess = (event) => {
+    const output = event.outputBuffer;
+    const planes = [];
+    for (let c = 0; c < output.numberOfChannels; c++) {
+      planes.push(output.getChannelData(c));
     }
-
-    if (!node) return;
-    const pcm16 = new Int16Array(event.data);
-    let floats = new Float32Array(pcm16.length);
-    for (let i = 0; i < pcm16.length; i++) floats[i] = pcm16[i] / 32768;
-
-    const ratio = streamRate / ctx.sampleRate;
-    if (Math.abs(ratio - 1) > 0.0001) floats = resample(floats, ratio, channels);
-    if (floats.length) node.port.postMessage({ t: 'pcm', d: floats }, [floats.buffer]);
+    const levels = ring.pull(planes, output.length);
+    peak[0] = Math.max(levels[0], peak[0] * 0.6);
+    peak[1] = Math.max(levels[1], peak[1] * 0.6);
   };
+  node.connect(ctx.destination);
 
-  ws.onerror = () => setLamp('Connection failed', false);
-  ws.onclose = () => { if (running) stop('Connection lost'); };
+  meterTimer = setInterval(() => {
+    paint('L', peak[0]);
+    paint('R', peak[1]);
+    el('buf').textContent =
+      Math.round(ring.filled / channels / ctx.sampleRate * 1000) + 'ms';
+    el('drops').textContent = ring.drops;
+  }, 100);
+
+  running = true;
+  el('power').disabled = false;
+  el('power').textContent = 'Stop playback';
+  el('power').classList.add('playing');
+  setLamp('Live', 'on');
+  requestWakeLock();
 }
 
-function stop(reason) {
+async function start() {
+  el('power').disabled = true;
+  setLamp('Connecting', null);
+
+  try {
+    el('keepalive').play().catch(() => {});
+
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) throw new Error('This browser has no Web Audio support.');
+    ctx = new Ctor({ latencyHint: 'interactive' });
+    await ctx.resume();
+
+    ws = new WebSocket('ws://' + location.host + '/audio');
+    ws.binaryType = 'arraybuffer';
+
+    ws.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        beginPlayback(JSON.parse(event.data));
+        return;
+      }
+      if (!ring) return;
+
+      const pcm16 = new Int16Array(event.data);
+      let floats = new Float32Array(pcm16.length);
+      for (let i = 0; i < pcm16.length; i++) floats[i] = pcm16[i] / 32768;
+
+      const ratio = streamRate / ctx.sampleRate;
+      if (Math.abs(ratio - 1) > 0.0001) floats = resample(floats, ratio, channels);
+      if (floats.length) ring.push(floats);
+    };
+
+    ws.onerror = () => {
+      if (!running) stop("Couldn't reach the server. Check the address and firewall.", 'bad');
+    };
+    ws.onclose = () => {
+      if (running) stop('Connection lost', 'bad');
+      else if (!ring) stop('Server closed the connection.', 'bad');
+    };
+  } catch (error) {
+    stop(String(error && error.message ? error.message : error), 'bad');
+  }
+}
+
+function stop(reason, kind) {
   running = false;
-  if (ws) { ws.onclose = null; ws.close(); ws = null; }
-  if (node) { node.disconnect(); node = null; }
-  if (ctx) { ctx.close(); ctx = null; }
+  if (meterTimer) { clearInterval(meterTimer); meterTimer = null; }
+  if (ws) { ws.onclose = null; ws.onerror = null; ws.close(); ws = null; }
+  if (node) { node.onaudioprocess = null; node.disconnect(); node = null; }
+  if (ctx) { ctx.close().catch(() => {}); ctx = null; }
+  ring = null;
+  tail = null;
+  resamplePos = 0;
+  peak = [0, 0];
+
   try { el('keepalive').pause(); } catch (e) {}
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 
@@ -418,7 +456,7 @@ function stop(reason) {
   el('power').disabled = false;
   el('power').textContent = 'Start playback';
   el('power').classList.remove('playing');
-  setLamp(reason || 'Stopped', false);
+  setLamp(reason || 'Stopped', kind || null);
 }
 
 async function requestWakeLock() {
