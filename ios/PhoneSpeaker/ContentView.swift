@@ -21,12 +21,12 @@ struct ContentView: View {
                         LabeledContent("Dropped packets", value: "\(client.droppedPackets)")
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Volume")
-                            Slider(value: $client.volume, in: 0...1) {
-                                Text("Volume")
-                            } minimumValueLabel: {
+                            HStack(spacing: 10) {
                                 Image(systemName: "speaker.fill")
-                            } maximumValueLabel: {
+                                    .foregroundStyle(.secondary)
+                                Slider(value: $client.volume, in: 0...1)
                                 Image(systemName: "speaker.wave.3.fill")
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .padding(.vertical, 2)
@@ -38,7 +38,7 @@ struct ContentView: View {
                         }
                     }
                 } else {
-                    Section("Your PC") {
+                    Section {
                         TextField("192.168.1.20", text: $host)
                             .keyboardType(.decimalPad)
                             .textInputAutocapitalization(.never)
@@ -49,6 +49,8 @@ struct ContentView: View {
                             client.connect(to: host)
                         }
                         .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } header: {
+                        Text("Your PC")
                     } footer: {
                         Text("The server window prints this address when it starts. "
                              + "Your phone and PC have to be on the same Wi-Fi.")

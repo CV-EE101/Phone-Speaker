@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct DiscoveredServer: Identifiable, Hashable {
