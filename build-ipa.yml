@@ -1,0 +1,51 @@
+name: Build unsigned IPA
+
+# Builds PhoneSpeaker.ipa on a hosted Mac and uploads it as an artifact.
+# Download the artifact on Windows and install it with Sideloadly or AltStore,
+# which will sign it with your own Apple ID.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project PhoneSpeaker.xcodeproj \
+            -scheme PhoneSpeaker \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package as IPA
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/PhoneSpeaker.app Payload/
+          zip -qry PhoneSpeaker.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneSpeaker-ipa
+          path: ios/PhoneSpeaker.ipa
+          if-no-files-found: error

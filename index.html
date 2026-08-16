@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101316">
+<title>PhoneSpeaker</title>
+<style>
+  :root {
+    --void:    #101316;
+    --panel:   #191D21;
+    --etch:    #262C32;
+    --dim:     #454E56;
+    --label:   #8A959E;
+    --paper:   #E6EAED;
+    --signal:  #E8A33D;
+    --hot:     #E0553C;
+    --live:    #5FD08A;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--void);
+    color: var(--paper);
+    font-family: "Avenir Next Condensed", "Roboto Condensed", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 26px;
+    padding: max(28px, env(safe-area-inset-top)) 20px
+             max(28px, env(safe-area-inset-bottom));
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    color: var(--label);
+    text-align: center;
+  }
+
+  h1 {
+    margin: 4px 0 0;
+    font-size: 34px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-align: center;
+  }
+
+  .rig {
+    width: 100%;
+    max-width: 380px;
+    background: var(--panel);
+    border: 1px solid var(--etch);
+    border-radius: 4px;
+    padding: 22px 20px 18px;
+  }
+
+  /* --- signature: hardware-style segmented level meter --- */
+  .meter { display: grid; gap: 9px; }
+  .lane { display: flex; align-items: center; gap: 10px; }
+  .lane > b {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10px;
+    font-weight: 400;
+    color: var(--label);
+    width: 10px;
+  }
+  .segs { display: flex; gap: 2px; flex: 1; height: 16px; }
+  .segs i {
+    flex: 1;
+    background: var(--etch);
+    border-radius: 1px;
+    transition: background 40ms linear;
+  }
+  .segs i.on   { background: var(--signal); }
+  .segs i.peak { background: var(--hot); }
+
+  .scale {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 10px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 9px;
+    color: var(--dim);
+  }
+
+  /* --- transport --- */
+  button {
+    width: 100%;
+    max-width: 380px;
+    padding: 18px;
+    font: inherit;
+    font-size: 15px;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: var(--void);
+    background: var(--signal);
+    border: 0;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  button.playing { background: var(--paper); }
+  button:disabled { background: var(--etch); color: var(--dim); }
+  button:focus-visible { outline: 2px solid var(--paper); outline-offset: 3px; }
+
+  /* --- readouts --- */
+  .readout {
+    width: 100%;
+    max-width: 380px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-top: 1px solid var(--etch);
+  }
+  .readout div {
+    padding: 12px 4px;
+    border-right: 1px solid var(--etch);
+    text-align: center;
+  }
+  .readout div:last-child { border-right: 0; }
+  .readout span {
+    display: block;
+    font-size: 9px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--label);
+    margin-bottom: 5px;
+  }
+  .readout strong {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 15px;
+    font-weight: 400;
+  }
+
+  .lamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--label);
+  }
+  .lamp::before {
+    content: "";
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+  .lamp.on { color: var(--paper); }
+  .lamp.on::before { background: var(--live); box-shadow: 0 0 8px var(--live); }
+
+  .note {
+    max-width: 380px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--label);
+    text-align: center;
+  }
+  .note b { color: var(--paper); font-weight: 600; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .segs i { transition: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <p class="eyebrow">Line out &rarr; this phone</p>
+  <h1>PhoneSpeaker</h1>
+</header>
+
+<div class="rig">
+  <div class="meter">
+    <div class="lane"><b>L</b><div class="segs" id="segsL"></div></div>
+    <div class="lane"><b>R</b><div class="segs" id="segsR"></div></div>
+  </div>
+  <div class="scale"><span>-48</span><span>-24</span><span>-12</span><span>-6</span><span>0</span></div>
+</div>
+
+<button id="power">Start playback</button>
+
+<div class="readout">
+  <div><span>Buffer</span><strong id="buf">&mdash;</strong></div>
+  <div><span>Rate</span><strong id="rate">&mdash;</strong></div>
+  <div><span>Dropouts</span><strong id="drops">&mdash;</strong></div>
+</div>
+
+<p class="lamp" id="lamp">Not connected</p>
+
+<p class="note" id="note">
+  Turn the <b>ringer switch off silent</b> and raise the volume &mdash; iPhones mute
+  web audio otherwise. Keep this tab in front; Safari stops audio when you leave it.
+</p>
+
+<audio id="keepalive" loop playsinline
+  src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA="></audio>
+
+<script>
+const WORKLET = `
+class SpeakerProcessor extends AudioWorkletProcessor {
+  constructor(opts) {
+    super();
+    const o = opts.processorOptions;
+    this.ch = o.channels;
+    this.buf = new Float32Array(o.capacity);
+    this.r = 0; this.w = 0; this.filled = 0;
+    this.target = o.target;          // samples we aim to keep buffered
+    this.ceiling = o.ceiling;        // above this we drop to resync
+    this.drops = 0;
+    this.tick = 0;
+    this.peak = [0, 0];
+    this.port.onmessage = (e) => {
+      if (e.data.t === 'pcm') this.push(e.data.d);
+      else if (e.data.t === 'flush') { this.r = this.w = this.filled = 0; }
+    };
+  }
+
+  push(d) {
+    const cap = this.buf.length;
+    if (this.filled + d.length > cap) {          // listener overrun
+      const over = this.filled + d.length - cap;
+      this.r = (this.r + over) % cap;
+      this.filled -= over;
+      this.drops++;
+    }
+    for (let i = 0; i < d.length; i++) {
+      this.buf[this.w] = d[i];
+      this.w = (this.w + 1) % cap;
+    }
+    this.filled += d.length;
+
+    if (this.filled > this.ceiling) {            // clock drift: shed the excess
+      const shed = this.filled - this.target;
+      this.r = (this.r + shed) % cap;
+      this.filled -= shed;
+      this.drops++;
+    }
+  }
+
+  process(inputs, outputs) {
+    const out = outputs[0];
+    const frames = out[0].length;
+    const cap = this.buf.length;
+    const outCh = out.length;
+    let p0 = 0, p1 = 0;
+
+    for (let f = 0; f < frames; f++) {
+      if (this.filled >= this.ch) {
+        for (let c = 0; c < outCh; c++) {
+          const v = this.buf[(this.r + Math.min(c, this.ch - 1)) % cap];
+          out[c][f] = v;
+          if (c === 0) { const a = v < 0 ? -v : v; if (a > p0) p0 = a; }
+          else         { const a = v < 0 ? -v : v; if (a > p1) p1 = a; }
+        }
+        this.r = (this.r + this.ch) % cap;
+        this.filled -= this.ch;
+      } else {
+        for (let c = 0; c < outCh; c++) out[c][f] = 0;
+        if (f === 0) this.drops++;                // underrun
+      }
+    }
+
+    this.peak[0] = Math.max(p0, this.peak[0] * 0.82);
+    this.peak[1] = Math.max(outCh > 1 ? p1 : p0, this.peak[1] * 0.82);
+
+    if (++this.tick % 4 === 0) {
+      this.port.postMessage({
+        peak: this.peak,
+        ms: (this.filled / this.ch / sampleRate) * 1000,
+        drops: this.drops
+      });
+    }
+    return true;
+  }
+}
+registerProcessor('speaker', SpeakerProcessor);
+`;
+
+const SEGMENTS = 26;
+const el = (id) => document.getElementById(id);
+const lanes = {};
+
+for (const side of ['L', 'R']) {
+  const host = el('segs' + side);
+  lanes[side] = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const seg = document.createElement('i');
+    host.appendChild(seg);
+    lanes[side].push(seg);
+  }
+}
+
+function paint(side, amplitude) {
+  const db = 20 * Math.log10(Math.max(amplitude, 1e-5));
+  const lit = Math.round(((db + 48) / 48) * SEGMENTS);
+  lanes[side].forEach((seg, i) => {
+    seg.className = i < lit ? (i >= SEGMENTS - 3 ? 'peak' : 'on') : '';
+  });
+}
+
+let ctx = null, node = null, ws = null, wakeLock = null;
+let streamRate = 0, channels = 2, resamplePos = 0, tail = null;
+let running = false;
+
+function setLamp(text, on) {
+  const lamp = el('lamp');
+  lamp.textContent = text;
+  lamp.classList.toggle('on', on);
+}
+
+// Linear resample, used only when the PC and the phone disagree on sample rate.
+function resample(input, ratio, ch) {
+  if (tail) { const j = new Float32Array(tail.length + input.length);
+              j.set(tail); j.set(input, tail.length); input = j; tail = null; }
+  const inFrames = input.length / ch;
+  const outFrames = Math.floor((inFrames - 1 - resamplePos) / ratio);
+  if (outFrames <= 0) { tail = input; return new Float32Array(0); }
+
+  const out = new Float32Array(outFrames * ch);
+  let pos = resamplePos;
+  for (let f = 0; f < outFrames; f++) {
+    const i = Math.floor(pos), frac = pos - i;
+    for (let c = 0; c < ch; c++) {
+      const a = input[i * ch + c], b = input[(i + 1) * ch + c];
+      out[f * ch + c] = a + (b - a) * frac;
+    }
+    pos += ratio;
+  }
+  const consumed = Math.floor(pos);
+  resamplePos = pos - consumed;
+  tail = input.slice(consumed * ch);
+  return out;
+}
+
+async function start() {
+  el('power').disabled = true;
+  setLamp('Connecting', false);
+
+  try { el('keepalive').play().catch(() => {}); } catch (e) {}
+
+  ctx = new AudioContext({ latencyHint: 'interactive' });
+  await ctx.resume();
+
+  const blob = new Blob([WORKLET], { type: 'text/javascript' });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(blob));
+
+  ws = new WebSocket(`ws://${location.host}/audio`);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onmessage = (event) => {
+    if (typeof event.data === 'string') {
+      const cfg = JSON.parse(event.data);
+      streamRate = cfg.rate;
+      channels = cfg.channels;
+      el('rate').textContent = (streamRate / 1000).toFixed(1) + 'k';
+
+      node = new AudioWorkletNode(ctx, 'speaker', {
+        outputChannelCount: [Math.max(channels, 1)],
+        processorOptions: {
+          channels,
+          capacity: Math.ceil(ctx.sampleRate * 2) * channels,
+          target: Math.ceil(ctx.sampleRate * 0.12) * channels,
+          ceiling: Math.ceil(ctx.sampleRate * 0.35) * channels
+        }
+      });
+      node.port.onmessage = (m) => {
+        paint('L', m.data.peak[0]);
+        paint('R', m.data.peak[1]);
+        el('buf').textContent = Math.round(m.data.ms) + 'ms';
+        el('drops').textContent = m.data.drops;
+      };
+      node.connect(ctx.destination);
+
+      running = true;
+      el('power').disabled = false;
+      el('power').textContent = 'Stop playback';
+      el('power').classList.add('playing');
+      setLamp('Live', true);
+      requestWakeLock();
+      return;
+    }
+
+    if (!node) return;
+    const pcm16 = new Int16Array(event.data);
+    let floats = new Float32Array(pcm16.length);
+    for (let i = 0; i < pcm16.length; i++) floats[i] = pcm16[i] / 32768;
+
+    const ratio = streamRate / ctx.sampleRate;
+    if (Math.abs(ratio - 1) > 0.0001) floats = resample(floats, ratio, channels);
+    if (floats.length) node.port.postMessage({ t: 'pcm', d: floats }, [floats.buffer]);
+  };
+
+  ws.onerror = () => setLamp('Connection failed', false);
+  ws.onclose = () => { if (running) stop('Connection lost'); };
+}
+
+function stop(reason) {
+  running = false;
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (node) { node.disconnect(); node = null; }
+  if (ctx) { ctx.close(); ctx = null; }
+  try { el('keepalive').pause(); } catch (e) {}
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+
+  paint('L', 0); paint('R', 0);
+  el('buf').textContent = '\u2014';
+  el('drops').textContent = '\u2014';
+  el('power').disabled = false;
+  el('power').textContent = 'Start playback';
+  el('power').classList.remove('playing');
+  setLamp(reason || 'Stopped', false);
+}
+
+async function requestWakeLock() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && running && !wakeLock) requestWakeLock();
+});
+
+el('power').addEventListener('click', () => running ? stop() : start());
+paint('L', 0); paint('R', 0);
+</script>
+</body>
+</html>

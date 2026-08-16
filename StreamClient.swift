@@ -1,0 +1,219 @@
+import Foundation
+import Network
+
+struct ServerInfo: Decodable {
+    let name: String
+    let rate: Int
+    let channels: Int
+}
+
+/// Talks to the Windows server over UDP and drives playback.
+final class StreamClient: ObservableObject, @unchecked Sendable {
+
+    enum Status: Equatable {
+        case idle
+        case connecting
+        case playing
+        case failed(String)
+    }
+
+    static let port: UInt16 = 43117
+
+    private static let audioMagic = Data("PSPA".utf8)
+    private static let controlMagic = Data("PSPC".utf8)
+    private static let headerSize = 16
+
+    @Published private(set) var status: Status = .idle
+    @Published private(set) var serverName = ""
+    @Published private(set) var bufferMilliseconds = 0
+    @Published private(set) var droppedPackets = 0
+    @Published private(set) var streamDescription = ""
+    @Published var volume: Float = 1.0 {
+        didSet { engine.volume = volume }
+    }
+
+    var isActive: Bool {
+        status == .connecting || status == .playing
+    }
+
+    private let engine = AudioEngine()
+    private let queue = DispatchQueue(label: "PhoneSpeaker.network")
+    private var connection: NWConnection?
+    private var keepaliveTimer: DispatchSourceTimer?
+    private var meterTimer: DispatchSourceTimer?
+    private var expectedSequence: UInt32?
+
+    // MARK: - Connection
+
+    func connect(to host: String) {
+        let trimmed = host.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let port = NWEndpoint.Port(rawValue: Self.port) else {
+            publish { $0.status = .failed("Enter your PC's address first.") }
+            return
+        }
+
+        disconnect(silently: true)
+        publish {
+            $0.status = .connecting
+            $0.droppedPackets = 0
+            $0.serverName = ""
+            $0.streamDescription = ""
+        }
+
+        let connection = NWConnection(host: NWEndpoint.Host(trimmed), port: port, using: .udp)
+        self.connection = connection
+
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.sendControl("SUBS")
+                self.receiveNext(on: connection)
+                self.startTimers()
+            case .failed(let error):
+                self.publish { $0.status = .failed(error.localizedDescription) }
+                self.disconnect(silently: true)
+            case .cancelled:
+                break
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    func disconnect(silently: Bool = false) {
+        if let connection, connection.state == .ready {
+            sendControl("BYE ")
+        }
+        keepaliveTimer?.cancel(); keepaliveTimer = nil
+        meterTimer?.cancel(); meterTimer = nil
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        expectedSequence = nil
+        engine.stop()
+
+        if !silently {
+            publish {
+                $0.status = .idle
+                $0.bufferMilliseconds = 0
+                $0.streamDescription = ""
+            }
+        }
+    }
+
+    // MARK: - Timers
+
+    private func startTimers() {
+        let keepalive = DispatchSource.makeTimerSource(queue: queue)
+        keepalive.schedule(deadline: .now() + 2, repeating: 2)
+        keepalive.setEventHandler { [weak self] in self?.sendControl("SUBS") }
+        keepalive.resume()
+        keepaliveTimer = keepalive
+
+        let meter = DispatchSource.makeTimerSource(queue: queue)
+        meter.schedule(deadline: .now() + 0.3, repeating: 0.3)
+        meter.setEventHandler { [weak self] in
+            guard let self else { return }
+            let ms = Int(self.engine.bufferedMilliseconds.rounded())
+            self.publish { $0.bufferMilliseconds = ms }
+        }
+        meter.resume()
+        meterTimer = meter
+    }
+
+    private func sendControl(_ kind: String) {
+        guard let connection else { return }
+        connection.send(content: Self.controlMagic + Data(kind.utf8),
+                        completion: .idempotent)
+    }
+
+    // MARK: - Receiving
+
+    private func receiveNext(on connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.handle(data)
+            }
+            if error == nil, connection.state == .ready {
+                self.receiveNext(on: connection)
+            }
+        }
+    }
+
+    private func handle(_ packet: Data) {
+        guard packet.count >= 8 else { return }
+        let magic = packet.prefix(4)
+        if magic == Self.audioMagic {
+            handleAudio(packet)
+        } else if magic == Self.controlMagic {
+            handleControl(packet)
+        }
+    }
+
+    private func handleControl(_ packet: Data) {
+        let kind = packet.subdata(in: 4..<8)
+        guard kind == Data("ACKS".utf8) || kind == Data("INFO".utf8) else { return }
+        guard let info = try? JSONDecoder().decode(
+            ServerInfo.self, from: packet.subdata(in: 8..<packet.count)
+        ) else { return }
+
+        publish { $0.serverName = info.name }
+        beginPlayback(rate: Double(info.rate), channels: info.channels)
+    }
+
+    private func handleAudio(_ packet: Data) {
+        guard packet.count > Self.headerSize else { return }
+
+        let (channels, rate, sequence) = packet.withUnsafeBytes { raw -> (Int, UInt32, UInt32) in
+            (
+                Int(raw[6]),
+                UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self)),
+                UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
+            )
+        }
+        guard channels >= 1, rate >= 8_000, rate <= 192_000 else { return }
+
+        beginPlayback(rate: Double(rate), channels: channels)
+        guard engine.isRunning else { return }
+
+        let payload = packet.subdata(in: Self.headerSize..<packet.count)
+        let samplesPerPacket = payload.count / MemoryLayout<Int16>.size
+
+        if let expected = expectedSequence, sequence != expected {
+            let gap = Int(sequence &- expected)
+            if gap > 0 && gap < 60 {
+                engine.fillGap(samples: gap * samplesPerPacket)
+                publish { $0.droppedPackets += gap }
+            } else {
+                engine.flush()
+            }
+        }
+        expectedSequence = sequence &+ 1
+
+        engine.enqueue(pcm16: payload)
+    }
+
+    private func beginPlayback(rate: Double, channels: Int) {
+        guard !engine.isRunning else { return }
+        do {
+            try engine.start(sampleRate: rate, channels: channels)
+            engine.volume = volume
+            let label = "\(Int(rate) / 1000) kHz · \(channels == 1 ? "mono" : "stereo")"
+            publish {
+                $0.status = .playing
+                $0.streamDescription = label
+            }
+        } catch {
+            publish { $0.status = .failed(error.localizedDescription) }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func publish(_ change: @escaping (StreamClient) -> Void) {
+        DispatchQueue.main.async { change(self) }
+    }
+}
